@@ -7,34 +7,25 @@ import (
 	"mjpclab.dev/ghfs/src/middleware"
 	"net/http"
 	"os"
+	"slices"
 )
 
 func getIPRangeMan(ips, ipFiles []string) (man *lib.IPRangeMan, errs []error) {
-	var err error
-	man = lib.NewIPRangeMan()
-
-	for i := range ips {
-		err = man.AddByString(ips[i])
-		if err != nil {
-			errs = append(errs, err)
-		}
-	}
+	ranges := slices.Clone(ips)
 
 	for i := range ipFiles {
-		var bs []byte
-		bs, err = os.ReadFile(ipFiles[i])
+		bs, err := os.ReadFile(ipFiles[i])
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		bIPs := bytes.Fields(bs)
-		for j := range bIPs {
-			err = man.AddByString(string(bIPs[j]))
-			if err != nil {
-				errs = append(errs, err)
-			}
+		for _, bIP := range bytes.Fields(bs) {
+			ranges = append(ranges, string(bIP))
 		}
 	}
+
+	man, es := lib.NewIPRangeMan(ranges)
+	errs = append(errs, es...)
 
 	if !man.HasData() {
 		man = nil
