@@ -61,16 +61,15 @@ func getProxyMiddleware(arg [2]string, preOutputMids []middleware.Middleware) (m
 			}
 		}
 
-		outHeader := r.Header.Clone()
-		outHeader.Set("Host", targetUrl.Host)
-		outHeader.Set("Referer", targetUrl.RequestURI())
-		outHeader.Set("Origin", targetUrl.Scheme+"://"+targetUrl.Host)
-		outReq := &http.Request{
-			Method: r.Method,
-			URL:    targetUrl,
-			Body:   r.Body,
-			Header: outHeader,
-		}
+		// Clone keeps body length and context, so bodies are forwarded
+		// and upstream requests are canceled with the client.
+		outReq := r.Clone(r.Context())
+		outReq.URL = targetUrl
+		outReq.Host = targetUrl.Host
+		outReq.RequestURI = ""
+		outReq.Header.Set("Host", targetUrl.Host)
+		outReq.Header.Set("Referer", targetUrl.RequestURI())
+		outReq.Header.Set("Origin", targetUrl.Scheme+"://"+targetUrl.Host)
 		proxy.ServeHTTP(w, outReq)
 		go util.LogAccess(context.Logger, "proxy request to "+outReq.URL.String())
 		return
