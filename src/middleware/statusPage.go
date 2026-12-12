@@ -38,12 +38,14 @@ func getStatusPageMiddleware(arg [2]string, enableGzipStatic bool) (middleware.M
 			util.LogError(context.Logger, err)
 			return middleware.GoNext
 		}
+		// *context.File may be replaced by the .gz file later, so always read
+		// and close through it. ghfs closes the file it opened itself.
 		if context.File != nil {
 			(*context.File).Close()
 			*context.File = file
 		} else {
-			context.File = &file
-			defer file.Close()
+			context.File = new(file)
+			defer func() { (*context.File).Close() }()
 		}
 		if context.FileInfo != nil {
 			*context.FileInfo = info
@@ -64,7 +66,7 @@ func getStatusPageMiddleware(arg [2]string, enableGzipStatic bool) (middleware.M
 
 		w.WriteHeader(code)
 		if serverHandler.NeedResponseBody(r.Method) {
-			_, err = io.Copy(w, file)
+			_, err = io.Copy(w, *context.File)
 			if err != nil {
 				util.LogError(context.Logger, err)
 			}
