@@ -5,8 +5,37 @@ import (
 	"mjpclab.dev/ghfs/src/middleware"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"regexp"
+	"strings"
 )
+
+func inferScheme(r *http.Request) string {
+	if len(r.URL.Scheme) > 0 {
+		return r.URL.Scheme
+	}
+	if r.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
+func isSameOrigin(u *url.URL, r *http.Request) bool {
+	return strings.EqualFold(u.Scheme, inferScheme(r)) && strings.EqualFold(u.Host, r.Host)
+}
+
+// rewriteOriginReferer maps Origin and Referer of the proxy itself to the target,
+// so cross-site values are kept and still rejected by upstream checks.
+func rewriteOriginReferer(header http.Header, r *http.Request, target *url.URL) {
+	if origin, err := url.Parse(header.Get("Origin")); err == nil && isSameOrigin(origin, r) {
+		header.Set("Origin", target.Scheme+"://"+target.Host)
+	}
+	if referer, err := url.Parse(header.Get("Referer")); err == nil && isSameOrigin(referer, r) {
+		referer.Scheme = target.Scheme
+		referer.Host = target.Host
+		header.Set("Referer", referer.String())
+	}
+}
 
 func getProxyMiddleware(arg [2]string, preOutputMids []middleware.Middleware) (middleware.Middleware, error) {
 	var err error
@@ -52,13 +81,7 @@ func getProxyMiddleware(arg [2]string, preOutputMids []middleware.Middleware) (m
 		}
 
 		if len(targetUrl.Scheme) == 0 {
-			if len(r.URL.Scheme) > 0 {
-				targetUrl.Scheme = r.URL.Scheme
-			} else if r.TLS != nil {
-				targetUrl.Scheme = "https"
-			} else {
-				targetUrl.Scheme = "http"
-			}
+			targetUrl.Scheme = inferScheme(r)
 		}
 
 		// Clone keeps body length and context, so bodies are forwarded
@@ -68,8 +91,7 @@ func getProxyMiddleware(arg [2]string, preOutputMids []middleware.Middleware) (m
 		outReq.Host = targetUrl.Host
 		outReq.RequestURI = ""
 		outReq.Header.Set("Host", targetUrl.Host)
-		outReq.Header.Set("Referer", targetUrl.RequestURI())
-		outReq.Header.Set("Origin", targetUrl.Scheme+"://"+targetUrl.Host)
+		rewriteOriginReferer(outReq.Header, r, targetUrl)
 		proxy.ServeHTTP(w, outReq)
 		go util.LogAccess(context.Logger, "proxy request to "+outReq.URL.String())
 		return

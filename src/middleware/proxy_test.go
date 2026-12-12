@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ type upstreamRequest struct {
 	uri           string
 	contentLength int64
 	body          string
+	header        http.Header
 }
 
 func newUpstream(t *testing.T) (*httptest.Server, <-chan upstreamRequest, *atomic.Int32) {
@@ -34,6 +36,7 @@ func newUpstream(t *testing.T) (*httptest.Server, <-chan upstreamRequest, *atomi
 			uri:           r.RequestURI,
 			contentLength: r.ContentLength,
 			body:          string(body),
+			header:        r.Header.Clone(),
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -143,5 +146,118 @@ func TestProxy_NotMatched(t *testing.T) {
 	}
 	if n := calls.Load(); n != 0 {
 		t.Errorf("upstream calls = %d, want 0", n)
+	}
+}
+
+func TestProxy_OriginAndReferer(t *testing.T) {
+	const upstreamOrigin = "{upstream}"
+
+	tests := []struct {
+		name        string
+		tls         bool
+		origin      string
+		referer     string
+		wantOrigin  string
+		wantReferer string
+	}{
+		{name: "absent headers stay absent"},
+		{
+			name:        "same origin is mapped to upstream",
+			origin:      "http://example.com",
+			referer:     "http://example.com/page?a=1",
+			wantOrigin:  upstreamOrigin,
+			wantReferer: upstreamOrigin + "/page?a=1",
+		},
+		{
+			name:        "same origin compared case-insensitively",
+			origin:      "HTTP://Example.com",
+			referer:     "HTTP://Example.com/page",
+			wantOrigin:  upstreamOrigin,
+			wantReferer: upstreamOrigin + "/page",
+		},
+		{
+			name:        "same origin over TLS is mapped to upstream",
+			tls:         true,
+			origin:      "https://example.com",
+			referer:     "https://example.com/page",
+			wantOrigin:  upstreamOrigin,
+			wantReferer: upstreamOrigin + "/page",
+		},
+		{
+			name:        "foreign origin is kept",
+			origin:      "https://evil.example",
+			referer:     "https://evil.example/attack",
+			wantOrigin:  "https://evil.example",
+			wantReferer: "https://evil.example/attack",
+		},
+		{
+			name:        "scheme mismatch is kept",
+			tls:         true,
+			origin:      "http://example.com",
+			referer:     "http://example.com/page",
+			wantOrigin:  "http://example.com",
+			wantReferer: "http://example.com/page",
+		},
+		{
+			name:        "port mismatch is kept",
+			origin:      "http://example.com:8080",
+			referer:     "http://example.com:8080/page",
+			wantOrigin:  "http://example.com:8080",
+			wantReferer: "http://example.com:8080/page",
+		},
+		{
+			name:       "null origin is kept",
+			origin:     "null",
+			wantOrigin: "null",
+		},
+		{
+			name:        "invalid referer is kept",
+			referer:     "://bad",
+			wantReferer: "://bad",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			upstream, received, _ := newUpstream(t)
+			mid := mustProxyMiddleware(t, upstream.URL)
+			wantOrigin := strings.ReplaceAll(tt.wantOrigin, upstreamOrigin, upstream.URL)
+			wantReferer := strings.ReplaceAll(tt.wantReferer, upstreamOrigin, upstream.URL)
+
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "/api/items", nil)
+			if tt.tls {
+				r.TLS = &tls.ConnectionState{}
+			}
+			if tt.origin != "" {
+				r.Header.Set("Origin", tt.origin)
+			}
+			if tt.referer != "" {
+				r.Header.Set("Referer", tt.referer)
+			}
+			mid(w, r, &middleware.Context{})
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
+			}
+			got := <-received
+			assertHeader(t, got.header, "Origin", wantOrigin)
+			assertHeader(t, got.header, "Referer", wantReferer)
+		})
+	}
+}
+
+// assertHeader treats an empty want as "header must be absent".
+func assertHeader(t *testing.T, header http.Header, key, want string) {
+	t.Helper()
+	values, ok := header[key]
+	if want == "" {
+		if ok {
+			t.Errorf("%s = %q, want absent", key, values)
+		}
+		return
+	}
+	if got := header.Get(key); got != want {
+		t.Errorf("%s = %q, want %q", key, got, want)
 	}
 }
