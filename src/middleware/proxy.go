@@ -1,13 +1,14 @@
 package middleware
 
 import (
-	"mjpclab.dev/ehfs/src/util"
-	"mjpclab.dev/ghfs/src/middleware"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"regexp"
 	"strings"
+
+	"mjpclab.dev/ehfs/src/util"
+	"mjpclab.dev/ghfs/src/middleware"
 )
 
 func inferScheme(r *http.Request) string {
@@ -37,6 +38,20 @@ func rewriteOriginReferer(header http.Header, r *http.Request, target *url.URL) 
 	}
 }
 
+// headerOnlyWriter adapts a response header map to http.ResponseWriter,
+// so header middlewares can modify upstream response headers.
+type headerOnlyWriter http.Header
+
+func (h headerOnlyWriter) Header() http.Header       { return http.Header(h) }
+func (headerOnlyWriter) Write(b []byte) (int, error) { return len(b), nil }
+func (headerOnlyWriter) WriteHeader(int)             {}
+
+func runMiddlewares(headerMids []middleware.Middleware, w http.ResponseWriter, r *http.Request, context *middleware.Context) {
+	for i := range headerMids {
+		headerMids[i](w, r, context)
+	}
+}
+
 func getProxyMiddleware(arg [2]string, preOutputMids []middleware.Middleware) (middleware.Middleware, error) {
 	var err error
 	var reMatch *regexp.Regexp
@@ -48,10 +63,6 @@ func getProxyMiddleware(arg [2]string, preOutputMids []middleware.Middleware) (m
 	}
 	replacement = arg[1]
 
-	proxy := &httputil.ReverseProxy{
-		Rewrite: func(proxyReq *httputil.ProxyRequest) {},
-	}
-
 	return func(w http.ResponseWriter, r *http.Request, context *middleware.Context) (result middleware.ProcessResult) {
 		requestURI := r.URL.RequestURI() // request uri without prefix path
 		if !reMatch.MatchString(requestURI) {
@@ -59,13 +70,11 @@ func getProxyMiddleware(arg [2]string, preOutputMids []middleware.Middleware) (m
 		}
 
 		result = middleware.Outputted
-		for i := range preOutputMids {
-			preOutputMids[i](w, r, context)
-		}
 
 		targetUrl, err := util.ReplaceUrl(reMatch, requestURI, replacement)
 		if err != nil {
 			util.LogError(context.Logger, err)
+			runMiddlewares(preOutputMids, w, r, context)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -76,6 +85,7 @@ func getProxyMiddleware(arg [2]string, preOutputMids []middleware.Middleware) (m
 		}
 		if util.IsUrlSameAsReq(targetUrl, r) {
 			util.LogErrorString(context.Logger, "proxy to self URL")
+			runMiddlewares(preOutputMids, w, r, context)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -92,6 +102,22 @@ func getProxyMiddleware(arg [2]string, preOutputMids []middleware.Middleware) (m
 		outReq.RequestURI = ""
 		outReq.Header.Set("Host", targetUrl.Host)
 		rewriteOriginReferer(outReq.Header, r, targetUrl)
+
+		// Apply header middlewares to the upstream response rather than to w
+		// beforehand: ReverseProxy adds upstream headers on top of w's and
+		// clears w's headers after a 1xx response.
+		proxy := &httputil.ReverseProxy{
+			Rewrite: func(*httputil.ProxyRequest) {},
+			ModifyResponse: func(res *http.Response) error {
+				runMiddlewares(preOutputMids, headerOnlyWriter(res.Header), r, context)
+				return nil
+			},
+			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+				util.LogError(context.Logger, err)
+				runMiddlewares(preOutputMids, w, r, context)
+				w.WriteHeader(http.StatusBadGateway)
+			},
+		}
 		proxy.ServeHTTP(w, outReq)
 		go util.LogAccess(context.Logger, "proxy request to "+outReq.URL.String())
 		return

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -258,6 +259,112 @@ func assertHeader(t *testing.T, header http.Header, key, want string) {
 		return
 	}
 	if got := header.Get(key); got != want {
+		t.Errorf("%s = %q, want %q", key, got, want)
+	}
+}
+
+// serveProxy runs the proxy middleware behind a real server, so 1xx responses
+// and header copying behave as in production.
+func serveProxy(t *testing.T, upstreamURL string, headerMids ...middleware.Middleware) *httptest.Server {
+	t.Helper()
+	mid, err := getProxyMiddleware([2]string{`^/api(/.*)`, upstreamURL + "$1"}, headerMids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		status := 0
+		mid(w, r, &middleware.Context{Status: &status})
+	}))
+	t.Cleanup(front.Close)
+	return front
+}
+
+func mustHeaderMiddleware(t *testing.T, set bool, match, name, value string) middleware.Middleware {
+	t.Helper()
+	arg := [3]string{match, name, value}
+	var mid middleware.Middleware
+	var err error
+	if set {
+		mid, err = getHeaderSetMiddleware(arg)
+	} else {
+		mid, err = getHeaderAddMiddleware(arg)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mid
+}
+
+func TestProxy_ResponseHeaders(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/early-hints" {
+			w.Header().Set("Link", "</style.css>; rel=preload")
+			w.WriteHeader(http.StatusEarlyHints)
+			w.Header().Del("Link")
+		}
+		w.Header().Set("X-Set", "upstream")
+		w.Header().Set("X-Add", "upstream")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(upstream.Close)
+
+	front := serveProxy(t, upstream.URL,
+		mustHeaderMiddleware(t, true, `^/api/`, "X-Set", "proxy"),
+		mustHeaderMiddleware(t, true, `^/api/`, "X-New", "proxy"),
+		mustHeaderMiddleware(t, false, `^/api/`, "X-Add", "proxy"),
+		mustHeaderMiddleware(t, true, `^/api/other`, "X-Unmatched", "proxy"),
+	)
+
+	tests := []struct {
+		name string
+		path string
+	}{
+		{"final response", "/api/items"},
+		{"after 1xx response", "/api/early-hints"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, err := http.Get(front.URL + tt.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+			}
+			assertHeaderValues(t, resp.Header, "X-Set", "proxy")
+			assertHeaderValues(t, resp.Header, "X-New", "proxy")
+			assertHeaderValues(t, resp.Header, "X-Add", "upstream", "proxy")
+			assertHeaderValues(t, resp.Header, "X-Unmatched")
+		})
+	}
+}
+
+func TestProxy_ResponseHeadersOnUpstreamError(t *testing.T) {
+	upstream := httptest.NewServer(http.NotFoundHandler())
+	upstreamURL := upstream.URL
+	upstream.Close()
+
+	front := serveProxy(t, upstreamURL, mustHeaderMiddleware(t, true, `^/api/`, "X-Set", "proxy"))
+
+	resp, err := http.Get(front.URL + "/api/items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusBadGateway)
+	}
+	assertHeaderValues(t, resp.Header, "X-Set", "proxy")
+}
+
+func assertHeaderValues(t *testing.T, header http.Header, key string, want ...string) {
+	t.Helper()
+	got := header.Values(key)
+	if !slices.Equal(got, want) {
 		t.Errorf("%s = %q, want %q", key, got, want)
 	}
 }
