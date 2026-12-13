@@ -43,6 +43,9 @@ func (param *Param) normalize() {
 	param.IPDenies = util.Filter(param.IPDenies, nonEmptyString)
 	param.IPDenyFiles = util.Filter(param.IPDenyFiles, nonEmptyString)
 
+	param.RewriteHosts = util.Filter(param.RewriteHosts, nonEmptyKeyString2)
+	param.RewriteHostsPost = util.Filter(param.RewriteHostsPost, nonEmptyKeyString2)
+	param.RewriteHostsEnd = util.Filter(param.RewriteHostsEnd, nonEmptyKeyString2)
 	param.Rewrites = util.Filter(param.Rewrites, nonEmptyKeyString2)
 	param.RewritesPost = util.Filter(param.RewritesPost, nonEmptyKeyString2)
 	param.RewritesEnd = util.Filter(param.RewritesEnd, nonEmptyKeyString2)
