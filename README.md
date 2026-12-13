@@ -84,6 +84,7 @@ will skip redirecting from http: to https: even `--to-https` is specified.
 --gzip-static
     When requesting for FILE, if client supports gzip decoding, try looking for and
     outputing FILE.gz as gzip compressed content.
+    FILE.gz is used whenever it exists, keep it up to date with FILE.
 
 --header-add <separator><match><separator><name><separator><value>
 --header-set <separator><match><separator><name><separator><value>

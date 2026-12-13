@@ -82,6 +82,7 @@ Extra HTTP File Server基于Go HTTP File Server，附带额外功能。
 
 --gzip-static
     当请求资源FILE时，如果客户端支持gzip解码，则尝试查找FILE.gz并输出为gzip压缩的内容。
+    只要FILE.gz存在就会使用它，需自行保证其内容与FILE同步。
 
 --header-add <分隔符><match><分隔符><name><分隔符><value>
 --header-set <分隔符><match><分隔符><name><分隔符><value>

@@ -28,7 +28,7 @@ func tryReplaceWithGzFileInfo(w http.ResponseWriter, r *http.Request, context *m
 	gzFsPath := context.AliasFsPath + ".gz"
 	file, err := os.Open(gzFsPath)
 	if err != nil {
-		if os.IsExist(err) {
+		if !os.IsNotExist(err) {
 			util.LogError(context.Logger, err)
 		}
 		return
