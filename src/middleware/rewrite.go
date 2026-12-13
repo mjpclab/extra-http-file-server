@@ -6,24 +6,15 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 )
 
 func rewriteUrl(r *http.Request, targetUrl *url.URL) {
 	originalUrl := r.URL
-	prefixLen := len(originalUrl.RawPath) - len(originalUrl.Path)
-	if prefixLen < 0 {
-		prefixLen = 0
-	} else if prefixLen > len(originalUrl.RawPath) {
-		prefixLen = len(originalUrl.RawPath)
-	}
-	prefix := originalUrl.RawPath[:prefixLen]
+	prefix := strings.TrimSuffix(originalUrl.RawPath, originalUrl.Path)
 
 	targetUrl = originalUrl.ResolveReference(targetUrl)
-	if len(prefix) > 1 {
-		targetUrl.RawPath = prefix + targetUrl.Path
-	} else {
-		targetUrl.RawPath = targetUrl.Path
-	}
+	targetUrl.RawPath = prefix + targetUrl.Path
 
 	r.URL = targetUrl
 }
