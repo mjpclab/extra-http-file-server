@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 func getRedirectMiddleware(arg [3]string) (middleware.Middleware, error) {
@@ -38,11 +39,13 @@ func getRedirectMiddleware(arg [3]string) (middleware.Middleware, error) {
 			return
 		}
 
-		if prefixLen := len(context.PrefixReqPath) - len(context.VhostReqPath); prefixLen > 0 && len(targetUrl.Host) == 0 {
-			prefix := context.PrefixReqPath[:prefixLen]
-			targetUrl.Path = prefix + targetUrl.Path
+		if len(targetUrl.Scheme) == 0 && len(targetUrl.Host) == 0 && strings.HasPrefix(targetUrl.Path, "/") {
+			targetUrl.Path = strings.TrimSuffix(context.PrefixReqPath, context.VhostReqPath) + targetUrl.Path
 		}
-		targetUrl = r.URL.ResolveReference(targetUrl)
+		baseUrl := *r.URL
+		baseUrl.Path = context.PrefixReqPath
+		baseUrl.RawPath = ""
+		targetUrl = baseUrl.ResolveReference(targetUrl)
 		if util.IsUrlSameAsReq(targetUrl, r) {
 			util.LogErrorString(context.Logger, "redirect to self URL")
 			w.WriteHeader(http.StatusBadRequest)
