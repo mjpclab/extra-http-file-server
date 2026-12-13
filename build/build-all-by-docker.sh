@@ -20,6 +20,7 @@ buildByDocker() {
     -v "$prefix":"$ehfs" \
     -e EX_UID="$(id -u)" \
     -e EX_GID="$(id -g)" \
+    -e GOPROXY \
     golang:"$tag" \
     /bin/sh -c '
       if [ -e /etc/apt/sources.list ]; then

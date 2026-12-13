@@ -1,4 +1,3 @@
-export GOPROXY=https://goproxy.cn,direct
 export CGO_ENABLED=0
 OUTDIR='../output'
 MAINNAME='ehfs'
